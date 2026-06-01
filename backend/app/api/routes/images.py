@@ -8,9 +8,10 @@ import logging
 from PIL import Image as PILImage
 import mimetypes
 from app.db.session import get_session
-from app.models import Image, ImageRead, User
+from app.models import Image, ImageRead, User, ImageAIFeature, Face
 from app.core import security
 from app.services.image_service import ImageService
+from sqlmodel import select
 
 logger = logging.getLogger("backend")
 router = APIRouter()
@@ -28,6 +29,55 @@ def read_images(
     return ImageService.get_images(
         session, current_user, offset, limit, sort_order, location
     )
+
+
+@router.get("/search", response_model=List[ImageRead])
+def search_images(
+    q: str,
+    limit: int = 50,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(security.get_current_user),
+):
+    if not q:
+        raise HTTPException(status_code=400, detail="Query string is empty")
+
+    query_vector = None
+    try:
+        from celery import Celery
+        import os
+        redis_url = os.environ.get("CELERY_BROKER_URL", "redis://redis:6379/0")
+        # Build a temporary celery app to execute query encoding synchronously on worker
+        celery_client = Celery("photoviewer_worker", broker=redis_url, backend=redis_url)
+        async_result = celery_client.send_task("encode_query_task", args=[q])
+        query_vector = async_result.get(timeout=5.0)
+    except Exception as e:
+        logger.error(f"Error encoding search query via Celery: {e}")
+
+    if query_vector:
+        # Combined vector similarity and OCR text matching query
+        stmt = (
+            select(Image)
+            .join(ImageAIFeature, Image.id == ImageAIFeature.image_id)
+            .where(Image.is_deleted == False)
+            .where(
+                (ImageAIFeature.clip_embedding.cosine_distance(query_vector) < 0.75) |
+                (ImageAIFeature.ocr_text.ilike(f"%{q}%"))
+            )
+            .order_by(ImageAIFeature.clip_embedding.cosine_distance(query_vector))
+            .limit(limit)
+        )
+    else:
+        # Fallback to OCR text search if vector encoder is offline
+        stmt = (
+            select(Image)
+            .join(ImageAIFeature, Image.id == ImageAIFeature.image_id)
+            .where(Image.is_deleted == False)
+            .where(ImageAIFeature.ocr_text.ilike(f"%{q}%"))
+            .limit(limit)
+        )
+
+    results = session.exec(stmt).all()
+    return results
 
 
 @router.get("/timeline")
@@ -119,3 +169,47 @@ def get_image_thumbnail(
         logger.error(f"Error generating thumbnail for {image.path}: {e}")
         # fallback to returning original image if generation fails
         return FileResponse(image.path)
+
+
+@router.get("/face/{face_id}")
+def get_face_crop(
+    face_id: int,
+    session: Session = Depends(get_session),
+    redis_client = Depends(get_redis_client)
+):
+    cache_key = f"face_crop:{face_id}"
+    cached_crop = redis_client.get(cache_key)
+    if cached_crop:
+        return Response(content=cached_crop, media_type="image/jpeg")
+
+    face = session.get(Face, face_id)
+    if not face or face.is_deleted:
+        raise HTTPException(status_code=404, detail="Face not found")
+
+    if face.thumbnail:
+        redis_client.set(cache_key, face.thumbnail, ex=86400 * 30)
+        return Response(content=face.thumbnail, media_type="image/jpeg")
+
+    try:
+        from celery import Celery
+        import base64
+        
+        redis_url = os.environ.get("CELERY_BROKER_URL", "redis://redis:6379/0")
+        celery_client = Celery("photoviewer_worker", broker=redis_url, backend=redis_url)
+        async_result = celery_client.send_task("crop_face_task", args=[face_id])
+        
+        b64_str = async_result.get(timeout=10.0)
+        if b64_str:
+            crop_bytes = base64.b64decode(b64_str)
+            
+            face.thumbnail = crop_bytes
+            session.add(face)
+            session.commit()
+            
+            redis_client.set(cache_key, crop_bytes, ex=86400 * 30)
+            return Response(content=crop_bytes, media_type="image/jpeg")
+            
+    except Exception as e:
+        logger.error(f"Celery face crop task failed for face {face_id}: {e}")
+        
+    return get_image_thumbnail(face.image_id, session, redis_client)

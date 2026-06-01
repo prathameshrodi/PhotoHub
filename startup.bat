@@ -9,7 +9,7 @@ start "Photo Viewer Backend" cmd /k "cd backend && uv run uvicorn app.main:app -
 start "Photo Viewer Frontend" cmd /k "cd frontend && npm run dev >> ..\logs\frontend_startup.log 2>&1"
 
 :: Start Celery Worker
-start "Photo Viewer Worker" cmd /k "cd backend && uv run celery -A app.worker.celery_app worker --loglevel=info -P solo >> ..\logs\worker_startup.log 2>&1"
+start "Photo Viewer Worker" cmd /k "cd backend && uv run celery -A app.worker.celery_app worker --loglevel=info -P solo --concurrency=1 >> ..\logs\worker_startup.log 2>&1"
 
 :: Start Celery Beat
 start "Photo Viewer Beat" cmd /k "cd backend && uv run celery -A app.worker.celery_app beat --loglevel=info >> ..\logs\beat_startup.log 2>&1"

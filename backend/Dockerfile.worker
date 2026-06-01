@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1.4
+# Start from official PyTorch image with CUDA preconfigured and PyTorch pre-installed
+FROM pytorch/pytorch:2.4.0-cuda12.1-cudnn9-runtime
+ 
+# Install system dependencies required for dlib and psycopg2 with apt cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake \
+        libopenblas-dev liblapack-dev \
+        libx11-dev libgtk-3-dev \
+        libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+ 
+# Install uv for fast package management
+RUN pip install --no-cache-dir uv
+ 
+WORKDIR /app
+ 
+# ── Layer 1: dlib-bin (slow C++ wheel — keep isolated so it stays cached) ──────
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system dlib-bin
+ 
+# ── Layer 2: face_recognition (depends on dlib, kept separate) ─────────────────
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system face_recognition
+ 
+# ── Layer 3: sentence-transformers + easyocr (large, slow; isolated layer) ─────
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system "transformers<4.45.0" sentence-transformers easyocr
+ 
+# ── Layer 4: Pre-download ML models at build time so runtime startup is fast ───
+RUN python - <<'EOF'
+# EasyOCR — downloads language models on first use; pre-fetch here
+import easyocr
+easyocr.Reader(['en'], gpu=False, download_enabled=True)
+EOF
+ 
+RUN python - <<'EOF'
+# Sentence-Transformers — pre-fetch the actual CLIP model we use in scanner.py
+from sentence_transformers import SentenceTransformer
+SentenceTransformer('clip-ViT-B-32')
+EOF
+ 
+# ── Layer 5: Your project's remaining dependencies ─────────────────────────────
+COPY requirements.txt .
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system -r requirements.txt
+ 
+# ── Layer 6: celery + redis (rarely changes — separate from requirements.txt) ──
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system celery redis
+ 
+# ── Application code (changes most often — always last) ───────────────────────
+COPY . .
+ 
+RUN chmod -R 777 /app

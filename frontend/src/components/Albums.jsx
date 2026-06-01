@@ -11,6 +11,7 @@ const Albums = () => {
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [newAlbumName, setNewAlbumName] = useState("");
     const [newAlbumDesc, setNewAlbumDesc] = useState("");
+    const [isCreating, setIsCreating] = useState(false);
 
     const fetchAlbums = () => {
         setLoading(true);
@@ -30,6 +31,8 @@ const Albums = () => {
 
     const handleCreate = async (e) => {
         e.preventDefault();
+        if (isCreating) return;
+        setIsCreating(true);
         try {
             await api.post('/albums', { name: newAlbumName, description: newAlbumDesc });
             setShowCreateModal(false);
@@ -38,6 +41,8 @@ const Albums = () => {
             fetchAlbums();
         } catch (error) {
             console.error("Create album failed", error);
+        } finally {
+            setIsCreating(false);
         }
     };
 
@@ -169,7 +174,9 @@ const Albums = () => {
                         </Modal.Body>
                         <Modal.Footer className="border-0 pt-4 pb-0 justify-content-end gap-2">
                             <Button variant="link" className="text-white-50 text-decoration-none px-4" onClick={() => setShowCreateModal(false)}>Cancel</Button>
-                            <Button variant="primary" type="submit" className="rounded-pill px-4 shadow">Add Album</Button>
+                            <Button variant="primary" type="submit" disabled={isCreating} className="rounded-pill px-4 shadow">
+                                {isCreating ? "Creating..." : "Add Album"}
+                            </Button>
                         </Modal.Footer>
                     </Form>
                 </div>

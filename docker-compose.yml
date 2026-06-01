@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   db:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg15
     container_name: photoviewer_db
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -22,10 +22,11 @@ services:
   backend:
     build: 
       context: ./backend
-      dockerfile: Dockerfile
-    container_name: photoviewer_backend
+      dockerfile: Dockerfile.backend
+    container_name: photoviewer_backend_v2
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-exclude .pytest_cache --reload-exclude __pycache__
     environment:
+      - PYTHONUNBUFFERED=1
       - POSTGRES_SERVER=db
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-password}
@@ -52,15 +53,17 @@ services:
   worker:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.worker
     container_name: photoviewer_worker
     shm_size: '2gb'
-    command: celery -A app.worker.celery_app worker --loglevel=info
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
     environment:
+      - PYTHONUNBUFFERED=1
       - POSTGRES_SERVER=db
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-password}
       - POSTGRES_DB=${POSTGRES_DB:-photoviewer}
+      - REDIS_URL=redis://redis:6379/0
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - PHOTOS_DIR=/app/photos
@@ -76,15 +79,23 @@ services:
       - db
       - redis
       - backend
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     restart: unless-stopped
 
   beat:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.backend
     container_name: photoviewer_beat
     command: celery -A app.worker.celery_app beat --loglevel=info
     environment:
+      - PYTHONUNBUFFERED=1
       - POSTGRES_SERVER=db
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-password}
@@ -141,3 +152,4 @@ services:
 
 volumes:
   pgdata:
+    name: photohub_pgdata
