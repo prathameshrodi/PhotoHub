@@ -28,7 +28,7 @@ echo "Frontend running on PID $FRONTEND_PID"
 
 echo "Starting Celery Worker..."
 cd ../backend
-uv run celery -A app.worker.celery_app worker --loglevel=info >> ../logs/worker_startup.log 2>&1 &
+uv run celery -A app.worker.celery_app worker --loglevel=info --concurrency=1 >> ../logs/worker_startup.log 2>&1 &
 WORKER_PID=$!
 echo "Worker running on PID $WORKER_PID"
 

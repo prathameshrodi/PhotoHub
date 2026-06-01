@@ -18,6 +18,7 @@ import ImageViewer from './ImageViewer';
 const Gallery = ({ view }) => {
     const { id, locationName } = useParams();
     const [sortOrder, setSortOrder] = useState('desc');
+    const [searchQuery, setSearchQuery] = useState('');
     
     // Selection State
     const [isSelectMode, setIsSelectMode] = useState(false);
@@ -27,6 +28,7 @@ const Gallery = ({ view }) => {
     const [targetAlbumId, setTargetAlbumId] = useState("");
     const [newAlbumName, setNewAlbumName] = useState("");
     const [isCreatingNew, setIsCreatingNew] = useState(false);
+    const [isSubmittingAlbum, setIsSubmittingAlbum] = useState(false);
 
     // Viewer State
     const [person, setPerson] = useState(null);
@@ -35,21 +37,25 @@ const Gallery = ({ view }) => {
     const [viewerScale, setViewerScale] = useState(1);
     const [viewerRotation, setViewerRotation] = useState(0);
 
-    const toggleSelection = (imgId) => {
-        const newSelected = new Set(selectedIds);
-        if (newSelected.has(imgId)) {
-            newSelected.delete(imgId);
+    const toggleSelection = (imgIdOrSet) => {
+        if (imgIdOrSet instanceof Set) {
+            setSelectedIds(imgIdOrSet);
         } else {
-            newSelected.add(imgId);
+            const newSelected = new Set(selectedIds);
+            if (newSelected.has(imgIdOrSet)) {
+                newSelected.delete(imgIdOrSet);
+            } else {
+                newSelected.add(imgIdOrSet);
+            }
+            setSelectedIds(newSelected);
         }
-        setSelectedIds(newSelected);
     };
 
     const handleAddToAlbum = async () => {
+        setShowAlbumModal(true);
         try {
             const res = await api.get('/albums');
             setAllAlbums(res.data);
-            setShowAlbumModal(true);
         } catch (error) {
             console.error("Failed to load albums", error);
         }
@@ -57,6 +63,19 @@ const Gallery = ({ view }) => {
 
     const submitAddToAlbum = async (e) => {
         e.preventDefault();
+        if (isSubmittingAlbum) return;
+        
+        // Validation to prevent empty album POST requests
+        if (!isCreatingNew && !targetAlbumId) {
+            alert("Please select an existing album or choose 'Create New'.");
+            return;
+        }
+        if (isCreatingNew && !newAlbumName.trim()) {
+            alert("Please enter a name for the new album.");
+            return;
+        }
+
+        setIsSubmittingAlbum(true);
         const imageIds = Array.from(selectedIds);
         try {
             let albumId = targetAlbumId;
@@ -78,6 +97,8 @@ const Gallery = ({ view }) => {
         } catch (error) {
             console.error("Failed to add photos to album", error);
             alert("Failed to add photos");
+        } finally {
+            setIsSubmittingAlbum(false);
         }
     };
 
@@ -124,32 +145,34 @@ const Gallery = ({ view }) => {
     const topObserverTarget = useRef(null);
 
     useEffect(() => {
-        const observer = new IntersectionObserver(
-            entries => {
-                if (entries[0].isIntersecting && hasMore && !loading) {
+        const scrollContainer = document.querySelector('main');
+        if (!scrollContainer) return;
+
+        const handleScroll = () => {
+            if (searchQuery) return;
+
+            const { scrollTop, scrollHeight, clientHeight } = scrollContainer;
+
+            // Scroll down: load more at the bottom
+            if (hasMore && !loading) {
+                if (scrollHeight - scrollTop - clientHeight < 300) {
                     loadMore();
                 }
-            },
-            { threshold: 0.5 }
-        );
+            }
 
-        const topObserver = new IntersectionObserver(
-            entries => {
-                if (entries[0].isIntersecting && hasMorePrevious && !loadingPrevious) {
+            // Scroll up: load previous at the top
+            if (hasMorePrevious && !loadingPrevious) {
+                if (scrollTop < 300) {
                     loadPrevious();
                 }
-            },
-            { threshold: 0.1 }
-        );
-
-        if (bottomObserverTarget.current) observer.observe(bottomObserverTarget.current);
-        if (topObserverTarget.current) topObserver.observe(topObserverTarget.current);
-
-        return () => {
-             observer.disconnect();
-             topObserver.disconnect();
+            }
         };
-    }, [hasMore, loading, loadMore, hasMorePrevious, loadingPrevious, loadPrevious]);
+
+        scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
+        return () => {
+            scrollContainer.removeEventListener('scroll', handleScroll);
+        };
+    }, [hasMore, loading, loadMore, hasMorePrevious, loadingPrevious, loadPrevious, searchQuery]);
 
     // Fetch Person details
     useEffect(() => {
@@ -159,6 +182,26 @@ const Gallery = ({ view }) => {
                .catch(err => console.error("Failed to fetch person", err));
         }
     }, [id, view]);
+
+    // Debounced search logic to fetch matching images semantically
+    useEffect(() => {
+        if (!searchQuery.trim()) {
+            // Re-fetch normal timeline when search is cleared
+            fetchImages(0, 'replace');
+            return;
+        }
+
+        const delayDebounce = setTimeout(async () => {
+            try {
+                const res = await api.get('/images/search', { params: { q: searchQuery } });
+                setImages(res.data);
+            } catch (error) {
+                console.error("Search query execution failed", error);
+            }
+        }, 500);
+
+        return () => clearTimeout(delayDebounce);
+    }, [searchQuery, fetchImages, setImages]);
 
     const getTitle = () => {
         if (view === 'location') return locationName ? decodeURIComponent(locationName) : 'Location';
@@ -268,6 +311,8 @@ const Gallery = ({ view }) => {
                         setIsSelectMode(!isSelectMode);
                         setSelectedIds(new Set());
                     }}
+                    searchQuery={searchQuery}
+                    setSearchQuery={setSearchQuery}
                 />
 
                 <div className="gallery-content-area">
@@ -297,15 +342,7 @@ const Gallery = ({ view }) => {
                         />
                     )}
                     
-                    <div ref={bottomObserverTarget} className="text-center py-4" style={{ minHeight: '100px' }}>
-                        {loading && (
-                            <div className="d-flex flex-column align-items-center gap-2">
-                                <Spinner animation="grow" size="sm" variant="primary" />
-                                <span className="small text-white-50">Loading more memories...</span>
-                            </div>
-                        )}
-                        {!hasMore && images.length > 0 && <p className="text-white-25 mt-4 small fw-medium tracking-widest text-uppercase">End of Journey</p>}
-                    </div>
+                    <div ref={bottomObserverTarget} style={{ height: '10px' }} />
                 </div>
                 
                 <TimelineSidebar 
@@ -426,11 +463,19 @@ const Gallery = ({ view }) => {
                         </Modal.Body>
                         <Modal.Footer className="border-0 pt-4 pb-0 justify-content-end gap-2">
                             <Button variant="link" className="text-white-50 text-decoration-none px-4" onClick={() => setShowAlbumModal(false)}>Cancel</Button>
-                            <Button variant="primary" type="submit" className="rounded-pill px-5 shadow">Confirm</Button>
+                            <Button variant="primary" type="submit" disabled={isSubmittingAlbum} className="rounded-pill px-5 shadow">
+                                {isSubmittingAlbum ? "Adding..." : "Confirm"}
+                            </Button>
                         </Modal.Footer>
                     </Form>
                 </div>
             </Modal>
+
+            {loading && (
+                <div className="position-fixed bottom-0 end-0 m-4 bg-black bg-opacity-70 rounded-circle p-3 d-flex align-items-center justify-content-center shadow-lg border border-white border-opacity-10" style={{ zIndex: 1050, backdropFilter: 'blur(10px)', width: '50px', height: '50px' }}>
+                    <Spinner animation="border" variant="primary" size="sm" style={{ borderWidth: '2.5px' }} />
+                </div>
+            )}
 
             <ImageViewer 
                 show={viewerOpen}

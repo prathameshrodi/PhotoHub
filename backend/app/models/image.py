@@ -17,6 +17,7 @@ class ImageBase(SQLModel):
     latitude: Optional[float] = Field(default=None)
     longitude: Optional[float] = Field(default=None)
     format: Optional[str] = Field(default=None)  # "JPEG", "HEIC"
+    placeholder: Optional[str] = Field(default=None)  # Tiny 16x16 base64 placeholder
 
 
 class Image(ImageBase, table=True):
@@ -35,3 +36,4 @@ class Image(ImageBase, table=True):
 
 class ImageRead(ImageBase):
     id: int
+    face_id: Optional[int] = None

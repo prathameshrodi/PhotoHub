@@ -14,6 +14,12 @@ const People = () => {
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [searchTerm, setSearchTerm] = useState("");
 
+    // Suggestion State
+    const [suggestion, setSuggestion] = useState(null);
+    const [suggestionName, setSuggestionName] = useState("");
+    const [submittingSuggestion, setSubmittingSuggestion] = useState(false);
+    const [hideSuggestion, setHideSuggestion] = useState(false);
+
     const fetchPeople = (showLoadingIndicator = true) => {
         if (showLoadingIndicator) setLoading(true);
         api.get('/people')
@@ -24,13 +30,47 @@ const People = () => {
            });
     };
 
+    const fetchSuggestion = async () => {
+        try {
+            const res = await api.get('/people/suggestions/next');
+            setSuggestion(res.data);
+            setSuggestionName("");
+        } catch (error) {
+            console.error("Failed to fetch suggestion", error);
+        }
+    };
+
+    const handleResolveSuggestion = async (accepted, nameOverride = null) => {
+        if (!suggestion) return;
+        setSubmittingSuggestion(true);
+        try {
+            const payload = {
+                suggestion_type: suggestion.type,
+                person_id: suggestion.person_id,
+                accepted: accepted
+            };
+            if (suggestion.type === 'name_person') {
+                payload.new_name = nameOverride || suggestionName;
+            } else if (suggestion.type === 'verify_face') {
+                payload.face_id = suggestion.face_id;
+            }
+            
+            await api.post('/people/suggestions/resolve', payload);
+            fetchSuggestion();
+            fetchPeople(false);
+        } catch (error) {
+            console.error("Failed to resolve suggestion", error);
+        } finally {
+            setSubmittingSuggestion(false);
+        }
+    };
+
     useEffect(() => {
-        // Initial fetch: loading already true by default.
-        // We do it directly here to satisfy the "no sync setState in effect" lint
         api.get('/people')
            .then(res => setPeople(res.data))
            .catch(err => console.error("Failed to load people", err))
            .finally(() => setLoading(false));
+        fetchSuggestion();
     }, []);
 
     const toggleSelection = (id, e) => {
@@ -88,6 +128,110 @@ const People = () => {
 
     return (
         <div className="fade-in">
+            {/* AI Face Clustering helper widget */}
+            {suggestion && suggestion.type !== 'none' && !hideSuggestion && (
+                <div className="glass-panel border border-primary border-opacity-25 rounded-4 p-4 mb-4 animate-slide-up bg-black bg-opacity-30 position-relative">
+                    <button 
+                        className="btn btn-link position-absolute top-0 end-0 m-3 p-0 text-white-50 hover-text-white border-0 shadow-none"
+                        onClick={() => {
+                            setHideSuggestion(true);
+                            fetchPeople(false);
+                        }}
+                        style={{ zIndex: 10 }}
+                        title="Dismiss suggestions"
+                    >
+                        <X size={18} />
+                    </button>
+                    <div className="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-4">
+                        <div className="d-flex align-items-center gap-4">
+                            {suggestion.type === 'name_person' ? (
+                                <div className="position-relative" style={{ width: '80px', height: '80px', flexShrink: 0 }}>
+                                    <div className="avatar-ring position-absolute inset-0 border border-primary rounded-circle animate-pulse"></div>
+                                    <img 
+                                        src={suggestion.cover_photo ? `${API_BASE_URL}/${suggestion.cover_photo}` : `https://ui-avatars.com/api/?name=Unknown&background=random`} 
+                                        alt="Face candidate"
+                                        className="w-100 h-100 rounded-circle object-fit-cover position-relative z-index-2 border border-white border-opacity-10"
+                                    />
+                                </div>
+                            ) : (
+                                <div className="d-flex align-items-center gap-3" style={{ flexShrink: 0 }}>
+                                    <div className="position-relative" style={{ width: '70px', height: '70px' }}>
+                                        <img 
+                                            src={suggestion.representative_cover ? `${API_BASE_URL}/${suggestion.representative_cover}` : `https://ui-avatars.com/api/?name=${suggestion.person_name}`} 
+                                            alt="Representative"
+                                            className="w-100 h-100 rounded-circle object-fit-cover border border-white border-opacity-10"
+                                        />
+                                        <span className="position-absolute bottom-0 end-0 bg-primary text-white rounded-circle px-2 py-0.5 tiny-text fw-bold" style={{ fontSize: '8px' }}>Rep</span>
+                                    </div>
+                                    <ArrowRight size={20} className="text-white-50" />
+                                    <div className="position-relative" style={{ width: '70px', height: '70px' }}>
+                                        <img 
+                                            src={suggestion.face_cover ? `${API_BASE_URL}/${suggestion.face_cover}` : `https://ui-avatars.com/api/?name=Unknown`} 
+                                            alt="Candidate"
+                                            className="w-100 h-100 rounded-circle object-fit-cover border border-white border-opacity-20 shadow-lg"
+                                        />
+                                        <span className="position-absolute bottom-0 end-0 bg-warning text-dark rounded-circle px-2 py-0.5 tiny-text fw-bold" style={{ fontSize: '8px' }}>New</span>
+                                    </div>
+                                </div>
+                            )}
+                            
+                            <div>
+                                <span className="badge bg-primary bg-opacity-10 text-primary rounded-pill px-3 py-1 mb-2 small fw-semibold">AI Assistant Recommendation</span>
+                                <h4 className="text-white fw-bold m-0 fs-5">{suggestion.question}</h4>
+                                <p className="text-white-50 m-0 small mt-1">Help train the face detection pipeline by verifying clustering similarity.</p>
+                            </div>
+                        </div>
+
+                        <div className="d-flex align-items-center gap-3 flex-wrap">
+                            {suggestion.type === 'name_person' ? (
+                                <Form onSubmit={(e) => { e.preventDefault(); handleResolveSuggestion(true); }} className="d-flex align-items-center gap-2">
+                                    <Form.Control 
+                                        placeholder="Name this person..."
+                                        value={suggestionName}
+                                        onChange={(e) => setSuggestionName(e.target.value)}
+                                        className="bg-white bg-opacity-5 border-0 text-white rounded-pill px-4 py-2 small shadow-none focus-primary"
+                                        style={{ width: '200px' }}
+                                        required
+                                    />
+                                    <Button variant="primary" type="submit" disabled={submittingSuggestion || !suggestionName.trim()} className="rounded-pill px-4">
+                                        Save
+                                    </Button>
+                                </Form>
+                            ) : (
+                                <>
+                                    <Button 
+                                        variant="success" 
+                                        onClick={() => handleResolveSuggestion(true)}
+                                        disabled={submittingSuggestion}
+                                        className="rounded-pill px-4 d-flex align-items-center gap-2"
+                                    >
+                                        Yes, same person
+                                    </Button>
+                                    <Button 
+                                        variant="outline-danger" 
+                                        onClick={() => handleResolveSuggestion(false)}
+                                        disabled={submittingSuggestion}
+                                        className="rounded-pill px-4 d-flex align-items-center gap-2 border-opacity-20"
+                                        style={{ backgroundColor: 'rgba(239, 68, 68, 0.05)', color: '#ef4444' }}
+                                    >
+                                        No, split them
+                                    </Button>
+                                </>
+                            )}
+                            
+                            <Button 
+                                variant="link" 
+                                className="text-white-50 text-decoration-none px-3" 
+                                onClick={fetchSuggestion}
+                                disabled={submittingSuggestion}
+                            >
+                                Skip
+                            </Button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
             <div className="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-5 gap-3">
                 <div>
                      <h2 className="fw-bold text-white mb-1 d-flex align-items-center gap-2">

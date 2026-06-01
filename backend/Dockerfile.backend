@@ -1,0 +1,41 @@
+# Using Python 3.10 slim as base
+FROM python:3.10-slim
+
+# Install system dependencies required for psycopg2 with apt cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y libpq-dev build-essential
+
+WORKDIR /app
+
+# Install uv for fast package management
+RUN pip install uv
+
+# Create a lightweight backend requirements list to keep the build instant
+RUN echo "fastapi\n\
+uvicorn[standard]\n\
+sqlmodel\n\
+python-multipart\n\
+Pillow\n\
+numpy\n\
+psycopg2-binary\n\
+python-dotenv\n\
+pillow-heif\n\
+python-jose[cryptography]\n\
+bcrypt\n\
+pgvector\n\
+celery\n\
+redis" > requirements-backend.txt
+
+# Install lightweight dependencies
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system -r requirements-backend.txt
+
+# Copy the rest of the application
+COPY . .
+
+# Expose FastAPI port
+EXPOSE 8000
+
+# Command to run the application using uvicorn
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

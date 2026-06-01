@@ -1,70 +1,38 @@
-from sqlmodel import Session, select, create_engine
-from models import Image
-import os
-from dotenv import load_dotenv
-from urllib.parse import quote_plus
-import io
-import base64
-from PIL import Image as PILImage
-from pillow_heif import register_heif_opener
+from sqlmodel import Session, select
+from app.db.session import engine
+from app.models import Image, Person, Face, Album, AlbumImageLink, ImageAIFeature, FaceCluster
 import logging
 
-# Setup logging
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("backfill")
+logger = logging.getLogger("cleanup")
 
-register_heif_opener()
-
-load_dotenv()
-
-postgres_user = os.getenv("POSTGRES_USER", "postgres")
-postgres_password = os.getenv("POSTGRES_PASSWORD", "password")
-postgres_server = os.getenv("POSTGRES_SERVER", "localhost")
-postgres_port = os.getenv("POSTGRES_PORT", "5432")
-postgres_db = os.getenv("POSTGRES_DB", "photoviewer")
-
-encoded_user = quote_plus(postgres_user)
-encoded_password = quote_plus(postgres_password)
-
-database_url = f"postgresql://{encoded_user}:{encoded_password}@{postgres_server}:{postgres_port}/{postgres_db}"
-engine = create_engine(database_url)
-
-def generate_thumbnail(file_path: str, max_size=(300, 300)) -> str:
-    try:
-        with PILImage.open(file_path) as img:
-            if img.mode != 'RGB':
-                img = img.convert('RGB')
-            img.thumbnail(max_size)
-            buffered = io.BytesIO()
-            img.save(buffered, format="JPEG", quality=70)
-            return base64.b64encode(buffered.getvalue()).decode('utf-8')
-    except Exception as e:
-        logger.warning(f"Thumbnail generation failed for {file_path}: {e}")
-        return None
-
-def backfill_thumbnails():
-    PREFIX = "data:image/jpeg;base64,"
+def cleanup():
+    logger.info("Starting cleanup of scan, face, cluster, and OCR data...")
     with Session(engine) as session:
-        images = session.exec(select(Image).where(Image.thumbnail == None)).all()
-        logger.info(f"Found {len(images)} images missing thumbnails.")
+        # Delete link table records first due to foreign keys
+        logger.info("Clearing Album-Image links...")
+        session.execute(AlbumImageLink.__table__.delete())
         
-        count = 0
-        for img in images:
-            if not os.path.exists(img.path):
-                continue
-                
-            thumb = generate_thumbnail(img.path)
-            if thumb:
-                img.thumbnail = PREFIX + thumb
-                session.add(img)
-                count += 1
-                
-            if count % 50 == 0:
-                session.commit()
-                print(f"Processed {count}...")
+        logger.info("Clearing Face records...")
+        session.execute(Face.__table__.delete())
+        
+        logger.info("Clearing FaceCluster records...")
+        session.execute(FaceCluster.__table__.delete())
+        
+        logger.info("Clearing Person records...")
+        session.execute(Person.__table__.delete())
+        
+        logger.info("Clearing ImageAIFeature records...")
+        session.execute(ImageAIFeature.__table__.delete())
+        
+        logger.info("Clearing Album records...")
+        session.execute(Album.__table__.delete())
+        
+        logger.info("Clearing Image records...")
+        session.execute(Image.__table__.delete())
         
         session.commit()
-        logger.info(f"Completed. Backfilled {count} thumbnails.")
+    logger.info("Database cleanup completed successfully!")
 
 if __name__ == "__main__":
-    backfill_thumbnails()
+    cleanup()
